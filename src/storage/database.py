@@ -3,6 +3,9 @@ import numpy as np
 import os
 from dataclasses import dataclass, field
 from typing import Optional
+from src.core.logger import get_logger
+
+logger = get_logger("DATABASE")
 
 
 @dataclass
@@ -110,7 +113,7 @@ class Database:
         self._cached_users = [self._row_to_user(row) for row in rows]
         self._rebuild_encoding_matrix()
 
-        print(f"[DATABASE] Cache carregado com {len(self._cached_users)} usuários")
+        logger.info("Cache carregado com %d usuários", len(self._cached_users))
 
     def _rebuild_encoding_matrix(self) -> None:
         """ Reconstrói a matriz NumPy 2D com todos os encodings do cache.

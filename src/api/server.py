@@ -7,7 +7,10 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, HTTPExcept
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, RedirectResponse
 from src.core.robot import Robot
+from src.core.logger import get_logger
 from src.api.handlers import MessageHandler
+
+logger = get_logger("SERVER")
 
 def create_app(robot: Robot) -> FastAPI:
 
@@ -36,7 +39,7 @@ def create_app(robot: Robot) -> FastAPI:
     @app.on_event("startup")
     async def startup():
         robot.start()
-        print("[SERVER] Robo iniciado")
+        logger.info("Robô iniciado")
 
     @app.get("/")
     async def root(request: Request, token: str = None):
@@ -47,7 +50,7 @@ def create_app(robot: Robot) -> FastAPI:
         if token is not None:
 
             if _is_locked_out(client_ip):
-                print(f"[SERVER] IP {client_ip} bloqueado por excesso de tentativas com token inválido")
+                logger.warning("IP %s bloqueado por excesso de tentativas com token inválido", client_ip)
                 raise HTTPException(
                     status_code=429,
                     detail="Muitas tentativas inválidas. Tente novamente mais tarde."
@@ -55,7 +58,7 @@ def create_app(robot: Robot) -> FastAPI:
 
             if not secrets.compare_digest(token, ACCESS_TOKEN):
                 _register_failure(client_ip)
-                print(f"[SERVER] Tentativa inválida de acesso com token inválido (IP {client_ip})")
+                logger.warning("Tentativa inválida de acesso com token inválido (IP %s)", client_ip)
                 raise HTTPException(status_code=403, detail="Acesso inválido.")
 
             response = RedirectResponse(url="/", status_code=303)
@@ -67,7 +70,7 @@ def create_app(robot: Robot) -> FastAPI:
                 samesite="lax",
                 max_age=3600 * 24 * 365 * 10,  # 10 anos: sessão de longa duração
             )
-            print("[SERVER] Tablet autenticado, cookie de sessão gerado.")
+            logger.info("Tablet autenticado, cookie de sessão gerado.")
             return response
 
         # Sem token na URL, exige cookie de sessão válido
@@ -76,7 +79,7 @@ def create_app(robot: Robot) -> FastAPI:
             return FileResponse("src/interface/index.html")
 
         # Nem token nem cookie válido, acesso negado
-        print("[SERVER] Tentativa inválida de acesso sem token ou cookie válido")
+        logger.warning("Tentativa inválida de acesso sem token ou cookie válido")
         raise HTTPException(status_code=403, detail="Acesso inválido.")
 
     @app.websocket("/ws")
@@ -92,19 +95,19 @@ def create_app(robot: Robot) -> FastAPI:
             allowed_origins.add(f"https://{host}")
 
         if origin and origin not in allowed_origins:
-            print(f"[SERVER] Conexão WebSocket rejeitada: origem não autorizada ({origin})")
+            logger.warning("Conexão WebSocket rejeitada: origem não autorizada (%s)", origin)
             await ws.close(code=1008)
             return
 
         # Validação do cookie de sessão (Passo 3)
         cookie_session = ws.cookies.get("tablet_session")
         if not cookie_session or not secrets.compare_digest(cookie_session, SESSION_VALUE):
-            print("[SERVER] Conexão WebSocket rejeitada: cookie de sessão ausente ou inválido")
+            logger.warning("Conexão WebSocket rejeitada: cookie de sessão ausente ou inválido")
             await ws.close(code=1008)
             return
 
         await ws.accept()
-        print(f"[SERVER] Conexão WebSocket aceita. Origem : {origin}")
+        logger.info("Conexão WebSocket aceita. Origem: %s", origin)
 
         nonlocal active_handler
         if active_handler:
@@ -122,14 +125,14 @@ def create_app(robot: Robot) -> FastAPI:
                     payload = json.loads(packet)
                     await handler.route(payload)
                 except json.JSONDecodeError:
-                    print("[SERVER] Pacote inválido recebido (JSON inválido)")
-                except Exception as e:
-                    print(f"[SERVER] Erro ao processar mensagem do WebSocket: {e}")
+                    logger.warning("Pacote inválido recebido (JSON inválido)")
+                except Exception:
+                    logger.exception("Erro ao processar mensagem do WebSocket")
 
         except WebSocketDisconnect:
-            print("[SERVER] Desconectado")
+            logger.info("Desconectado")
         except Exception as e:
-            print(f"[SERVER] Conexão WebSocket encerrada com erro: {e}")
+            logger.error("Conexão WebSocket encerrada com erro: %s", e)
         finally:
             if active_handler is handler:
                 handler.dispose()

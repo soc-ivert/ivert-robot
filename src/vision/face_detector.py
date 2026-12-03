@@ -3,9 +3,14 @@ import face_recognition as fcrg
 import threading, time
 import numpy as np
 from collections import deque
+from src.core.logger import get_logger
 
 SAMPLE_INTERVAL = 1.2  # Intervalo em segundos entre extrações de características faciais
 BUFFER_SIZE = 3        # Quantidade de amostras para o cálculo do centróide médio
+RESTART_DELAY = 2.0    # Atraso inicial antes de reiniciar a thread após falha
+MAX_RESTART_DELAY = 30.0
+
+logger = get_logger("FACE_DETECTOR")
 
 class FaceDetector:
     """ Gerencia a detecção e extração de características faciais em segundo plano.
@@ -41,6 +46,7 @@ class FaceDetector:
         self._thread = None
         self._lock = threading.Lock()
         self._frame_event = threading.Event()
+        self._stop_event = threading.Event()
         self.source = source
         self._on_face_detected = None
 
@@ -52,6 +58,7 @@ class FaceDetector:
         if self._is_running:
             return
 
+        self._stop_event.clear()
         self._is_running = True
         self._thread = threading.Thread(target=self.__face_detection, daemon=True)
         self._thread.start()
@@ -60,6 +67,7 @@ class FaceDetector:
         """ Interrompe o ciclo de detecção e libera todos os recursos.
         """
         self._is_running = False
+        self._stop_event.set()
         self._frame_event.set()
 
         if self._thread:
@@ -105,12 +113,37 @@ class FaceDetector:
         self._frame_event.set()
 
     def __face_detection(self):
+        """ Supervisor da thread de detecção com auto-recuperação.
+
+        Reinicia o loop automaticamente caso ocorra algum erro.
+        """
+        restart_delay = RESTART_DELAY
+
+        try:
+            while self._is_running:
+                started_at = time.monotonic()
+                try:
+                    self.__run_detection_loop()
+                    if not self._is_running:
+                        break
+                    logger.warning("Loop de detecção encerrado inesperadamente. Reiniciando em %.1fs...", restart_delay)
+                except Exception:
+                    logger.critical("Erro crítico na thread de detecção. Reiniciando em %.1fs...", restart_delay, exc_info=True)
+
+                if time.monotonic() - started_at > 10.0:
+                    restart_delay = RESTART_DELAY
+
+                self._stop_event.wait(timeout=restart_delay)
+                restart_delay = min(restart_delay * 2, MAX_RESTART_DELAY)
+        finally:
+            self._is_running = False
+
+    def __run_detection_loop(self):
         """ Executa o loop contínuo de captura, amostragem e codificação facial.
 
         Executado na thread paralela. Se uma fonte local (`source`) for declarada, 
         faz a leitura física do dispositivo.
         """
-        
         try:
             # Inicializa a captura de vídeo física apenas se houver uma fonte local definida (ex: câmera usb)
             if self.source is not None:
@@ -122,9 +155,9 @@ class FaceDetector:
                         # Captura um único frame (quadro) de vídeo junto a uma flag indicando se ele foi de fato capturado
                         ret, frame = self._video_capture.read()
                         
-                        # Se houver algum erro de comunicação com a câmera física, encerra o loop
+                        # Se houver algum erro de comunicação com a câmera física, encerra o ciclo para permitir reinicialização
                         if not ret or frame is None:
-                            print("Erro ao acessar a câmera ou ao realizar captura.")
+                            logger.error("Erro ao acessar a câmera ou ao realizar captura.")
                             break
 
                         with self._lock:
@@ -174,28 +207,22 @@ class FaceDetector:
                         time.sleep(0.02)
                 except Exception as e:
                     # Captura exceções menores no meio do loop para que uma falha no processamento de um frame não derrube a detecção permanentemente
-                    print(f"[FaceDetector] Erro no processamento de frame: {e}")
+                    logger.warning("Erro no processamento de frame: %s", e)
                     time.sleep(0.02)
 
-        except Exception as e:
-            # Captura erros graves na inicialização da captura ou fora do loop de processamento
-            print(f"[FaceDetector] Erro crítico na thread de detecção: {e}")
         finally:
             # Libera os recursos físicos e janelas da câmera somente se foram iniciados, sem afetar o fluxo de push de frames (injeção)
             if self._video_capture is not None:
                 try:
                     self._video_capture.release()
                 except Exception as ex:
-                    print(f"[FaceDetector] Erro ao liberar câmera: {ex}")
+                    logger.warning("Erro ao liberar câmera: %s", ex)
                 self._video_capture = None
                 
                 try:
                     cv2.destroyAllWindows()
                 except Exception as ex:
-                    print(f"[FaceDetector] Erro ao fechar janelas do OpenCV: {ex}")
-            
-            # Garante que a flag seja desligada se a thread cair de forma inesperada, permitindo que possa ser reiniciada posteriormente
-            self._is_running = False
+                    logger.warning("Erro ao fechar janelas do OpenCV: %s", ex)
 
     def __process_frame(self, frame):
         """ Processa o frame reduzindo a resolução e convertendo o mapa de cores.

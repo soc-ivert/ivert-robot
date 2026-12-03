@@ -1,5 +1,6 @@
 from src.storage.database import Database, User
 from src.vision.face_detector import FaceDetector
+from src.core.logger import get_logger
 import csv
 import io
 import json
@@ -8,6 +9,8 @@ from pathlib import Path
 import requests
 
 CSV_URL = "https://docs.google.com/spreadsheets/d/1mczDhNyTWzaYcBsdgghKwYnCjwthzJkwHKBHmxFJ1Pc/export?format=csv&gid=0"
+
+logger = get_logger("TOOLS")
 
 def create_tools(db: Database, face_detector: FaceDetector):
 
@@ -22,21 +25,21 @@ def create_tools(db: Database, face_detector: FaceDetector):
                  "Desconhecido" se a pessoa não possuir cadastro;
                  "Nenhum rosto detectado na câmera" se não houver ninguém visível.
         """
-        print("[TOOLS] Chamada a check_face()")
+        logger.info("Chamada a check_face()")
 
         encoding = face_detector.get_current_encoding()
 
         if encoding is None:
-            print(f"[TOOLS] Nenhum rosto encontrado na chamada a check_face")
+            logger.info("Nenhum rosto encontrado na chamada a check_face")
             return "Nenhum rosto detectado na câmera"
         
         result = db.search_by(column="encoding",value=encoding) 
 
         if result:
-            print(f"[TOOLS] check_face retornando {result[0].name}")
+            logger.info("check_face retornando: %s", result[0].name)
             return result[0].name
         else:
-            print(f"[TOOLS] check_face retornando Desconhecido")
+            logger.info("check_face retornando: Desconhecido")
             return "Desconhecido"
 
     def signup(name: str) -> bool:
@@ -58,15 +61,15 @@ def create_tools(db: Database, face_detector: FaceDetector):
             encoding = face_detector.get_current_encoding()
 
             if encoding is None:
-                print("[TOOLS] Nenhum encoding detectado.")
+                logger.warning("Signup falhou: nenhum encoding detectado.")
                 return False
 
             user = db.insert(User(name=name, encoding=encoding))
-            print(f"[TOOLS] Cadastrado com sucesso no banco: {user}")
+            logger.info("Cadastrado com sucesso no banco: %s", user)
             return True
 
-        except Exception as e:
-            print(f"[TOOLS] Erro em signup: {e}")
+        except Exception:
+            logger.exception("Erro em signup")
             return False
 
 
@@ -89,7 +92,7 @@ def create_tools(db: Database, face_detector: FaceDetector):
                 cache = None
 
         if cache and (time.time() - cache["timestamp"]) < ttl_seconds:
-            print("[TOOLS] get_eventos retornando do cache")
+            logger.info("get_eventos retornando do cache")
             return cache["eventos"]
 
         try:
@@ -98,14 +101,14 @@ def create_tools(db: Database, face_detector: FaceDetector):
             reader = csv.DictReader(io.StringIO(response.text))
             eventos = [dict(row) for row in reader]
         except Exception as e:
-            print(f"[TOOLS] Falha ao buscar eventos, usando cache existente: {e}")
+            logger.warning("Falha ao buscar eventos, usando cache existente: %s", e)
             return cache["eventos"] if cache else []
 
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         with cache_path.open("w", encoding="utf-8") as f:
             json.dump({"eventos": eventos, "timestamp": time.time()}, f, ensure_ascii=False, indent=2)
 
-        print(f"[TOOLS] get_eventos retornando {len(eventos)} eventos da planilha")
+        logger.info("get_eventos retornando %d eventos da planilha", len(eventos))
         return eventos
             
     return [signup, check_face, get_eventos]

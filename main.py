@@ -2,9 +2,12 @@ import uvicorn
 import os
 from dotenv import load_dotenv
 from src.core.robot import Robot
+from src.core.logger import setup_logging, get_logger
 from src.api.server import create_app
 
 load_dotenv()
+setup_logging()
+logger = get_logger("MAIN")
 
 def main():
 
@@ -23,7 +26,7 @@ def main():
     port = int(os.getenv("PORT", 8484))
     host = os.getenv("HOST", "0.0.0.0")
 
-    print("[MAIN] Iniciando servidor")
+    logger.info("Iniciando servidor")
     uvicorn.run(
         app,
         host=host,

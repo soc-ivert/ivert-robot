@@ -7,10 +7,13 @@ import numpy as np
 
 from src.core.robot import Robot
 from src.core.enums import RobotState
+from src.core.logger import get_logger
 
 IDLE_TIMEOUT = 30
 BUSY_TIMEOUT = 60
 MIN_FRAME_INTERVAL = 0.15  # Intervalo mínimo entre frames decodificados (~6.6 FPS)
+
+logger = get_logger("HANDLER")
 
 class MessageHandler:
     """ Coordena o fluxo de interação do robô.
@@ -43,14 +46,14 @@ class MessageHandler:
             await self._send(json.dumps(payload))
             return True
         except Exception as e:
-            print(f"[HANDLER] Falha ao enviar via WebSocket ({payload.get('type')}): {e}")
+            logger.warning("Falha ao enviar via WebSocket (%s): %s", payload.get("type"), e)
             return False
 
     async def send_initial_state(self):
         """ Envia o estado atual do robô ao tablet conectado para sincronizar ao conectar/reconectar.
         """
         state = self._robot.get_current_state()
-        print(f"[HANDLER] Enviando estado inicial: {state.value}")
+        logger.info("Enviando estado inicial: %s", state.value)
         
         await self._safe_send({
             "type": "state",
@@ -97,7 +100,7 @@ class MessageHandler:
         if handler:
             await handler(data)
         else:
-            print("[SERVER] Tipo desconhecido:", type)
+            logger.warning("Tipo de mensagem desconhecido: %s", type)
 
 
     async def handle_frame(self, data: dict):
@@ -135,7 +138,7 @@ class MessageHandler:
             frame_array = np.frombuffer(frame_bytes, dtype=np.uint8)
             return cv2.imdecode(frame_array, cv2.IMREAD_COLOR)
         except Exception as e:
-            print(f"[HANDLER] Erro ao decodificar frame: {e}")
+            logger.warning("Erro ao decodificar frame: %s", e)
             return None
 
 
@@ -162,7 +165,7 @@ class MessageHandler:
             if not any(word in ask.lower() for word in activation_words):
                 return
 
-        print("[SERVER] Pergunta recebida:", ask)
+        logger.info("Pergunta recebida: %s", ask)
         await self.change_state(RobotState.THINKING)
 
         answer = await self._robot.send_ask(ask)
@@ -171,7 +174,7 @@ class MessageHandler:
             "data": { "text": answer if answer is not None else "error"}
         })
 
-        print("[SERVER] Resposta enviada:", answer)
+        logger.info("Resposta enviada: %s", answer)
         await self.change_state(RobotState.SPEAKING)
 
 
@@ -183,7 +186,7 @@ class MessageHandler:
         Args:
             data: Payload do evento (não utilizado).
         """
-        print("[SPEECH_END] Fim de fala recebido")
+        logger.info("Fim de fala recebido")
         await self.change_state(RobotState.WAITING)
 
 
@@ -201,7 +204,7 @@ class MessageHandler:
         if self._disposed:
             return
 
-        print(f"[HANDLER] Estado alterado de _{self._robot.get_current_state().value}_ para _{state.value}_")
+        logger.info("Estado alterado de %s para %s", self._robot.get_current_state().value, state.value)
         self._robot.set_state(state)
 
         # Envia o novo estado através do WebSocket de forma segura
@@ -265,9 +268,9 @@ class MessageHandler:
         try:
             await asyncio.sleep(timeout)
             self._sleep_task = None
-            print(f"[HANDLER] Timeout atingido ({timeout}s). Indo para SLEEPING.")
+            logger.info("Timeout atingido (%ss). Indo para SLEEPING.", timeout)
             await self.change_state(RobotState.SLEEPING)
         except asyncio.CancelledError:
             pass
-        except Exception as e:
-            print(f"[HANDLER] Erro no timeout de inatividade: {e}")
+        except Exception:
+            logger.exception("Erro no timeout de inatividade")

@@ -2,9 +2,12 @@ from google import genai
 from google.genai import types
 from pathlib import Path
 from src.exceptions import AgentError, ChatCreationError, SystemPromptError
+from src.core.logger import get_logger
 import os
 
 MODEL = "gemini-3.1-flash-lite"
+
+logger = get_logger("AGENT")
 
 class Agent():
     """ Agente de IA baseado na API do Google Gemini.
@@ -137,9 +140,9 @@ class Agent():
                 in_tokens = response.usage_metadata.prompt_token_count
                 out_tokens = response.usage_metadata.candidates_token_count
                 total_turn = in_tokens + out_tokens
-                print(f"\n[TOKENS] Entrada: {in_tokens} | Saída: {out_tokens} | Total do turno: {total_turn}")
+                logger.info("Tokens - Entrada: %s | Saída: %s | Total do turno: %s", in_tokens, out_tokens, total_turn)
 
             return response.text
-        except Exception as e:
-            print("[AGENT] Erro:", e)
+        except Exception:
+            logger.exception("Erro ao enviar mensagem ao Gemini")
             return None
