@@ -34,6 +34,8 @@ class MessageHandler:
         self._send = send
         self._robot.set_face_callback(self.on_face_detected)
         self._sleep_task: asyncio.Task | None = None
+        self._ask_task: asyncio.Task | None = None
+        self._ask_id: int = 0
         self._disposed = False
         self._last_frame_time = 0.0
 
@@ -72,7 +74,9 @@ class MessageHandler:
         """ Libera recursos do handler ao desconectar ou ser substituído por um novo.
         """
         self._disposed = True
+        self._ask_id += 1
         self._cancel_sleep_timer()
+        self._cancel_ask_task()
 
     async def route(self, message: dict):
         """ Roteia uma mensagem recebida pelo WebSocket ao handler correspondente.
@@ -168,14 +172,47 @@ class MessageHandler:
         logger.info("Pergunta recebida: %s", ask)
         await self.change_state(RobotState.THINKING)
 
-        answer = await self._robot.send_ask(ask)
-        await self._safe_send({
-            "type": "answer",
-            "data": { "text": answer if answer is not None else "error"}
-        })
+        self._cancel_ask_task()
+        self._ask_id += 1
+        ask_id = self._ask_id
+        self._ask_task = asyncio.create_task(self._process_ask(ask, ask_id))
 
-        logger.info("Resposta enviada: %s", answer)
-        await self.change_state(RobotState.SPEAKING)
+
+    async def _process_ask(self, ask: str, ask_id: int) -> None:
+        """ Executa a consulta ao agente em segundo plano e envia a resposta se ainda válida.
+
+        Descarta a resposta caso o robô tenha mudado de interação (ex: dormiu por timeout)
+        ou o handler tenha sido encerrado antes do retorno do agente.
+
+        Args:
+            ask: Texto da pergunta enviada pelo visitante.
+            ask_id: Identificador de geração da requisição ativa.
+        """
+        try:
+            answer = await self._robot.send_ask(ask)
+
+            if (
+                self._disposed
+                or ask_id != self._ask_id
+                or self._robot.get_current_state() != RobotState.THINKING
+            ):
+                logger.warning("Resposta tardia descartada (ask_id=%d, atual=%d)", ask_id, self._ask_id)
+                return
+
+            await self._safe_send({
+                "type": "answer",
+                "data": { "text": answer if answer is not None else "error"}
+            })
+
+            logger.info("Resposta enviada: %s", answer)
+            await self.change_state(RobotState.SPEAKING)
+        except asyncio.CancelledError:
+            logger.info("Consulta cancelada antes de responder (ask_id=%d)", ask_id)
+        except Exception:
+            logger.exception("Erro inesperado ao processar pergunta (ask_id=%d)", ask_id)
+        finally:
+            if self._ask_task is asyncio.current_task():
+                self._ask_task = None
 
 
     async def handle_speech_end(self, data: dict):
@@ -220,7 +257,9 @@ class MessageHandler:
         elif state in [RobotState.THINKING, RobotState.SPEAKING]:
             self._reset_sleep_timer(BUSY_TIMEOUT)
         elif state == RobotState.SLEEPING:
+            self._ask_id += 1
             self._cancel_sleep_timer()
+            self._cancel_ask_task()
             self._robot.reset_interaction()
 
 
@@ -255,6 +294,16 @@ class MessageHandler:
             if self._sleep_task is not current_task:
                 self._sleep_task.cancel()
         self._sleep_task = None
+
+
+    def _cancel_ask_task(self) -> None:
+        """ Cancela a task de consulta ao agente em andamento, se ativa.
+        """
+        if self._ask_task and not self._ask_task.done():
+            current_task = asyncio.current_task()
+            if self._ask_task is not current_task:
+                self._ask_task.cancel()
+        self._ask_task = None
 
 
     async def _sleep_timeout(self, timeout: int) -> None:
